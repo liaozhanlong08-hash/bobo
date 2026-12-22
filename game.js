@@ -222,27 +222,27 @@
     };
   })();
 
-  // ---------------------------------------------------------------- 震动：安卓 vibrate / iOS 18+ 开关触感 / 手柄 rumble
+  // ---------------------------------------------------------------- 震动
+  // 安卓：Vibration API。时长太短（10ms 以下）很多手机的马达根本转不起来，所以不要太短。
+  // iPhone：iOS 从来没有 Vibration API。网页唯一能用的触感，是原生开关 <input type="checkbox" switch>
+  //   被拨动时系统“哒”的一下（iOS 18 起）。iOS 26.5 起只有手指直接点到开关才会震，用脚本点不行。
+  //   所以在泡泡区域上面盖一个看不见的原生开关：点泡泡其实点在开关上，松手时系统震一下，
+  //   触摸事件照样冒泡给游戏处理。滑动不算“点”，开关不会被拨动，所以 iPhone 上滑动没有震动。
+  // 手柄：Gamepad 的 vibrationActuator。
   const Haptics = (() => {
     const canVibrate = typeof navigator.vibrate === 'function';
     const isIOS = /iP(hone|od|ad)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-    let last = 0;
-
-    // iOS 没有 Vibration API。iOS 18 起，点一下 <input switch> 会有系统触感，这里借用它。
-    function iosTick() {
-      try {
-        const label = document.createElement('label');
-        label.setAttribute('aria-hidden', 'true');
-        label.style.display = 'none';
-        const input = document.createElement('input');
-        input.type = 'checkbox';
-        input.setAttribute('switch', '');
-        label.appendChild(input);
-        document.head.appendChild(label);
-        label.click();
-        label.remove();
-      } catch { /* ignore */ }
+    let overlay = null;
+    if (isIOS && !canVibrate) {
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.setAttribute('switch', ''); // iOS 17.4 以前不认识 switch，就是个看不见的普通复选框，不影响玩
+      input.className = 'tick';
+      input.tabIndex = -1;
+      input.setAttribute('aria-hidden', 'true');
+      overlay = input;
     }
+    let last = 0;
 
     function rumble(gp, duration, strong, weak) {
       const act = gp && gp.vibrationActuator;
@@ -256,22 +256,30 @@
     function fire(src, level) {
       if (!state.haptics || !src) return;
       const t = now();
-      if (level < 2 && t - last < 30) return;
+      if (level < 2 && t - last < 40) return;
       last = t;
       if (src.gamepad) {
         if (level === 0) rumble(src.gamepad, 25, 0.0, 0.25);
         else if (level === 1) rumble(src.gamepad, 45, 0.25, 0.6);
         else rumble(src.gamepad, 320, 0.8, 1.0);
-      } else if (src.touch) {
-        if (canVibrate) navigator.vibrate(level === 0 ? 5 : level === 1 ? 10 : [20, 40, 30]);
-        else if (isIOS) iosTick();
+      } else if (src.touch && canVibrate) {
+        try { navigator.vibrate(level === 0 ? 15 : level === 1 ? 28 : [40, 50, 70]); } catch { /* ignore */ }
       }
+      // iPhone 的震动由手指直接点开关产生，这里不用做事
     }
 
     return {
       light: (src) => fire(src, 0),
       pop: (src) => fire(src, 1),
       special: (src) => fire(src, 2),
+      overlay,
+      // 只盖住泡泡纸那一块，点空白处不会震
+      place(f) {
+        if (!overlay) return;
+        const s = overlay.style;
+        s.left = f.x + 'px'; s.top = f.y + 'px'; s.width = f.w + 'px'; s.height = f.h + 'px';
+      },
+      sync() { if (overlay) overlay.hidden = !state.haptics; },
     };
   })();
 
@@ -719,6 +727,7 @@
     state.haptics = !state.haptics;
     store.set('haptics', state.haptics);
     syncButtons();
+    Haptics.sync();
     if (state.haptics) Haptics.pop(src);
     toast(state.haptics ? '📳 震动开啦' : '震动关掉了', 1100);
   }
@@ -742,34 +751,41 @@
   // ---------------------------------------------------------------- 触屏 / 鼠标
   const pointers = new Map();
   let lastPointerType = 'touch';
+  // iPhone 上手指落在隐形开关上，事件从开关发出；其他设备直接落在画布上。两边用同一套处理。
+  const touchSurfaces = Haptics.overlay ? [canvas, Haptics.overlay] : [canvas];
 
-  canvas.addEventListener('pointerdown', (e) => {
+  function onPointerDown(e) {
     if (!state.started) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
-    e.preventDefault();
+    // 画布上阻止默认行为（防止鼠标拖选）；开关上不能阻止，否则松手时开关不会被拨动，也就不会震
+    if (e.currentTarget === canvas) e.preventDefault();
     lastPointerType = e.pointerType;
-    try { canvas.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
     const p = { x: e.clientX, y: e.clientY, lastB: null, src: { touch: e.pointerType !== 'mouse' } };
     pointers.set(e.pointerId, p);
     kbCursor.visible = false;
     const b = bubbleAt(p.x, p.y, geo.sx * 0.62);
     if (b) { p.lastB = b; pop(b, p.src); }
     dirty = true;
-  });
+  }
 
-  canvas.addEventListener('pointermove', (e) => {
+  function onPointerMove(e) {
     if (e.pointerType === 'mouse') { hover = { x: e.clientX, y: e.clientY }; dirty = true; }
     const p = pointers.get(e.pointerId);
     if (!p) return;
     const list = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
     for (const ce of list.length ? list : [e]) dragTo(p, ce.clientX, ce.clientY);
-  });
+  }
 
   const endPointer = (e) => pointers.delete(e.pointerId);
-  canvas.addEventListener('pointerup', endPointer);
-  canvas.addEventListener('pointercancel', endPointer);
-  canvas.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') { hover = null; dirty = true; } });
-  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  for (const s of touchSurfaces) {
+    s.addEventListener('pointerdown', onPointerDown);
+    s.addEventListener('pointermove', onPointerMove);
+    s.addEventListener('pointerup', endPointer);
+    s.addEventListener('pointercancel', endPointer);
+    s.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') { hover = null; dirty = true; } });
+    s.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
 
   // 沿移动路径按小步长检测，手指划得再快、掉帧再厉害也不会漏泡泡（触屏和手柄共用）
   function swipePath(h, fx, fy, tx, ty, src) {
@@ -1172,6 +1188,7 @@
     setupCanvas();
     geo = computeGeometry();
     buildSprites();
+    Haptics.place(geo.film);
     const untouched = !state.started && !transition && sheet.remaining === sheet.bubbles.length;
     if (untouched) {
       // 还没开始玩：按新尺寸重新铺一张，带出场动画
@@ -1217,6 +1234,11 @@
   setupCanvas();
   geo = computeGeometry();
   buildSprites();
+  if (Haptics.overlay) {
+    el.hud.parentNode.insertBefore(Haptics.overlay, el.hud); // 盖在画布上面、顶栏和按钮下面
+    Haptics.place(geo.film);
+  }
+  Haptics.sync();
   kbCursor.x = W / 2;
   kbCursor.y = H / 2;
   sheet = buildSheet(FLAVORS[(Math.random() * FLAVORS.length) | 0], { x: W / 2, y: H / 2 }, now() + 250);

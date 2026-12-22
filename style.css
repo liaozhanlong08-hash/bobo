@@ -57,6 +57,18 @@ html, body {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 }
 
+/* iPhone 震动用：盖在泡泡纸上的隐形原生开关。手指点到它，系统才会“哒”一下。
+   必须保留原生外观（不能写 appearance: none），否则 iOS 不震。 */
+.tick {
+  position: fixed;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  touch-action: none;
+  cursor: pointer;
+}
+
 /* 贴纸风格：粗墨线 + 硬投影 */
 .sticker {
   background: var(--paper);
