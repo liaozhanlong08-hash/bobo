@@ -1885,7 +1885,10 @@
   document.addEventListener('visibilitychange', () => { if (document.hidden) store.set('total', state.total); });
   window.addEventListener('pagehide', () => store.set('total', state.total));
 
-  el.start.addEventListener('click', () => start(lastPointerType === 'mouse' ? 'mouse' : 'touch'));
+  el.start.addEventListener('click', (e) => {
+    if (e.target.closest('a')) return; // 点“去玩咔嚓”就直接跳转
+    start(lastPointerType === 'mouse' ? 'mouse' : 'touch');
+  });
   el.start.addEventListener('pointerdown', (e) => { lastPointerType = e.pointerType; });
   el.sound.addEventListener('click', () => { toggleSound(); el.sound.blur(); });
   el.haptics.addEventListener('click', () => { toggleHaptics({ touch: lastPointerType !== 'mouse' }); el.haptics.blur(); });

@@ -1,4 +1,4 @@
-"""把站酷快乐体裁剪成只包含页面里用到的字，生成 fonts/zcool-kuaile-subset.woff2。
+"""把站酷快乐体裁剪成只包含两个游戏页面里用到的字，生成 fonts/zcool-kuaile-subset.woff2。
 
 改了 index.html / game.js 里的中文文案后重新跑一次：
     pip install fonttools brotli
@@ -15,8 +15,8 @@ from fontTools import subset
 root = pathlib.Path(__file__).resolve().parent.parent
 src = sys.argv[1] if len(sys.argv) > 1 else "ZCOOLKuaiLe-Regular.ttf"
 
-chars = set(string.printable) | set("，。、！？：；“”‘’（）·～—…《》")
-for name in ("index.html", "game.js"):
+chars = set(string.printable) | set("，。、！？：；“”‘’（）·～—…《》「」")
+for name in ("index.html", "game.js", "kacha/index.html", "kacha/game.js"):
     chars |= set((root / name).read_text(encoding="utf-8"))
 text = "".join(sorted(c for c in chars if c.isprintable()))
 

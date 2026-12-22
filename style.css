@@ -266,6 +266,20 @@ html, body {
   white-space: nowrap;
 }
 
+.other {
+  display: inline-block;
+  margin-top: 14px;
+  padding: 5px 14px 4px;
+  font-size: 14px;
+  color: var(--ink);
+  text-decoration: none;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  background: #ffe8a3;
+  box-shadow: 2px 2px 0 var(--ink);
+}
+.other:active { transform: translate(2px, 2px); box-shadow: none; }
+
 /* 卡片角上的装饰泡泡 */
 .deco {
   position: absolute;
