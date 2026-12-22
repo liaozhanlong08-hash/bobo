@@ -288,8 +288,9 @@
     const cs = getComputedStyle(el.hud);
     const padL = parseFloat(cs.paddingLeft) || 12;
     const padR = parseFloat(cs.paddingRight) || 12;
-    const top = el.hud.getBoundingClientRect().bottom + 8;
-    const bottom = el.bar.getBoundingClientRect().top - 4;
+    const lay = readLayout();
+    const top = lay.top + 8;
+    const bottom = lay.bottom - 4;
     const area = { x: padL, y: top, w: Math.max(160, W - padL - padR), h: Math.max(160, bottom - top) };
     const coarse = matchMedia('(pointer: coarse)').matches;
     const target = clamp(Math.min(W, H) / (coarse ? 6.4 : 8), 52, 88);
@@ -312,7 +313,16 @@
     const oy = area.y + (area.h - usedH) / 2 + r;
     const pad = r * 0.42;
     const film = { x: ox - r - pad, y: oy - r - pad, w: usedW + pad * 2, h: usedH + pad * 2, rad: r * 0.7 };
-    return { r, sx, sy, cols, rows, ox, oy, film };
+    return { r, sx, sy, cols, rows, ox, oy, film, key: lay.key };
+  }
+
+  // 泡泡区域夹在顶栏和底栏之间，所以要量这两条栏的位置。
+  // Safari 可能在样式表生效前就运行脚本，这时量到的是没排版的页面；
+  // 字体加载完、地址栏伸缩也可能改变布局却不触发 resize。所以记下这次量到的值，之后定时比对。
+  function readLayout() {
+    const top = Math.round(el.hud.getBoundingClientRect().bottom);
+    const bottom = Math.round(el.bar.getBoundingClientRect().top);
+    return { top, bottom, key: `${window.innerWidth}x${window.innerHeight}:${top}:${bottom}` };
   }
 
   function buildSheet(flavor, origin, start) {
@@ -1134,10 +1144,15 @@
   }
 
   let lastT = now();
+  let layoutCheckAt = 0;
   function frame() {
     const t = now();
     const dt = Math.min(0.05, (t - lastT) / 1000);
     lastT = t;
+    if (t >= layoutCheckAt) {
+      layoutCheckAt = t + 250;
+      if (readLayout().key !== geo.key) onResize();
+    }
     readPads(dt, t);
     easeCursors(dt);
     step(dt);
@@ -1152,11 +1167,17 @@
   // ---------------------------------------------------------------- 尺寸变化
   let resizeTimer = 0;
   function onResize() {
+    clearTimeout(resizeTimer);
     const prev = geo;
     setupCanvas();
     geo = computeGeometry();
     buildSprites();
-    if (prev && prev.cols === geo.cols && prev.rows === geo.rows) {
+    const untouched = !state.started && !transition && sheet.remaining === sheet.bubbles.length;
+    if (untouched) {
+      // 还没开始玩：按新尺寸重新铺一张，带出场动画
+      sheet = buildSheet(sheet.flavor, { x: W / 2, y: H / 2 }, now() + 100);
+      animUntil = now() + 1600;
+    } else if (prev && prev.cols === geo.cols && prev.rows === geo.rows) {
       repositionSheet(sheet);
       if (transition) repositionSheet(transition.from);
     } else {
@@ -1169,6 +1190,9 @@
     dirty = true;
   }
   window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(onResize, 120); });
+  // 样式表 / 字体到位后马上再量一次，不用等下一次定时检查
+  const relayoutIfMoved = () => { if (geo && readLayout().key !== geo.key) onResize(); };
+  window.addEventListener('load', relayoutIfMoved);
 
   // ---------------------------------------------------------------- 启动
   // 任何手势都尝试解锁音频（iOS / Chrome 的自动播放限制）
@@ -1200,7 +1224,7 @@
   applyFlavor();
   updateCount(false);
   syncButtons();
-  if (document.fonts && document.fonts.load) document.fonts.load('40px "Bobo Kuaile"').then(() => { dirty = true; }).catch(() => {});
+  if (document.fonts && document.fonts.load) document.fonts.load('40px "Bobo Kuaile"').then(() => { dirty = true; relayoutIfMoved(); }).catch(() => {});
   requestAnimationFrame(frame);
 
   // 方便调试：在控制台看状态
