@@ -1,0 +1,64 @@
+# 啵啵 · 无限泡泡纸
+
+一个捏泡泡纸的解压小游戏。手机上点一点、划一划，电脑上用鼠标、键盘或手柄都能玩。
+
+纯 HTML + CSS + JavaScript，没有依赖，不用构建，放到 GitHub Pages 就能直接玩。
+
+## 怎么玩
+
+| 设备 | 操作 |
+| --- | --- |
+| 手机 / 平板 | 点泡泡；按住滑过去连着捏；几根手指可以一起捏 |
+| 鼠标 | 点击；按住拖动连着捏 |
+| 手柄 | 摇杆自由移动，十字键一格一格跳；A / B / X / Y / 肩键 / 扳机都能捏，按住再推摇杆一路捏过去；Select 换一张；Start 开关声音。接几个手柄就有几个光标 |
+| 键盘 | 方向键或 WASD 移动；空格 / 回车捏，按住空格再按方向键连着捏；N 换一张；M 静音 |
+
+- 一张捏完自动换下一张，一共 8 种“口味”颜色。
+- 每捏满 100 个有彩蛋音效和彩纸，满 1000 个更热闹。
+- 捏过的总数存在浏览器本地（localStorage）。
+- 所有音效都是 Web Audio 现场合成的，没有音频文件。
+
+## 本地运行
+
+```bash
+cd bobo
+python3 -m http.server 8000
+# 浏览器打开 http://localhost:8000
+```
+
+手柄 API 只在 https 或 localhost 下可用，所以建议用本地服务器打开，而不是直接双击 `index.html`。
+
+## 部署到 GitHub Pages
+
+1. 新建一个 GitHub 仓库，把这个文件夹里的内容推到 `main` 分支。
+2. 仓库 **Settings → Pages → Build and deployment**，Source 选 **Deploy from a branch**，分支选 `main`，目录选 `/ (root)`。
+3. 等一两分钟，打开 `https://<用户名>.github.io/<仓库名>/`。
+
+## 震动和声音
+
+- **安卓手机**：用 Vibration API 震动。
+- **iPhone**：iOS 没有 Vibration API。游戏借用了 iOS 18 起系统开关控件自带的触感反馈，iOS 17 及更早的版本没有震动。iPhone 打开静音开关时网页没有声音。
+- **手柄**：Chrome / Edge 支持手柄震动（`vibrationActuator`），其他浏览器会安静地跳过。
+- 浏览器要求先有一次点击或按键才能出声。只用手柄开始时，如果没有声音，左下角会提示点一下屏幕。
+
+右下角三个按钮：声音开关、震动开关、换一张。
+
+## 文件
+
+```
+index.html              页面结构和开始界面
+style.css               样式（贴纸风格的界面）
+game.js                 游戏逻辑：Canvas 画面、合成音效、触屏 / 手柄 / 键盘输入、震动
+favicon.svg             图标
+fonts/                  站酷快乐体的子集（约 37 KB），授权见 fonts/OFL.txt
+tools/subset-font.py    改了中文文案后，用它重新生成字体子集
+```
+
+## 字体
+
+界面字体是 [站酷快乐体](https://github.com/google/fonts/tree/main/ofl/zcoolkuaile)，SIL Open Font License 1.1。为了加载快，只保留了页面里用到的字。改了 `index.html` 或 `game.js` 里的中文以后，新字会先用系统字体显示；想让它也用快乐体，重新生成一次：
+
+```bash
+pip install fonttools brotli
+python tools/subset-font.py path/to/ZCOOLKuaiLe-Regular.ttf
+```

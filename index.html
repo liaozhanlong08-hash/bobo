@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#ff7a3d">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="啵啵">
+  <meta name="description" content="啵啵：无限泡泡纸。手机点一点、手柄按一按，捏一下烦恼就啵掉了。">
+  <title>啵啵 · 无限泡泡纸</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="fonts/zcool-kuaile-subset.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <canvas id="stage" aria-label="泡泡纸，点击或用手柄捏泡泡"></canvas>
+  <div class="grain" aria-hidden="true"></div>
+
+  <header class="hud">
+    <div class="sticker brand"><b>啵啵</b><span id="sheet-label">第 1 张</span></div>
+    <div class="sticker count" aria-live="off"><span id="count">0</span><small>啵</small></div>
+  </header>
+
+  <div id="toast" class="sticker toast" role="status" aria-live="polite"></div>
+
+  <footer class="bar">
+    <div id="hint" class="sticker hint"></div>
+    <div class="tools">
+      <button id="btn-sound" class="sticker tool" type="button" aria-label="声音" aria-pressed="true" title="声音 (M)">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/>
+          <path class="on" d="M15.5 9.2a4 4 0 0 1 0 5.6M18.3 6.6a7.6 7.6 0 0 1 0 10.8"/>
+          <path class="off" d="M16 9.5l5 5M21 9.5l-5 5"/>
+        </svg>
+      </button>
+      <button id="btn-haptics" class="sticker tool" type="button" aria-label="震动" aria-pressed="true" title="震动">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="8" y="3.5" width="8" height="17" rx="2.2"/>
+          <path class="on" d="M4.6 8.5v7M19.4 8.5v7M1.9 10.5v3M22.1 10.5v3"/>
+          <path class="off" d="M3.5 3.5l17 17"/>
+        </svg>
+      </button>
+      <button id="btn-new" class="sticker tool" type="button" aria-label="换一张" title="换一张 (N)">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M19.5 12.5a7.5 7.5 0 1 1-2.4-6"/>
+          <path d="M19.5 4.5v5h-5"/>
+        </svg>
+      </button>
+    </div>
+  </footer>
+
+  <div id="start" class="start">
+    <div class="card sticker">
+      <span class="deco d1" aria-hidden="true"></span>
+      <span class="deco d2" aria-hidden="true"></span>
+      <span class="deco d3" aria-hidden="true"></span>
+      <h1 class="title">啵啵</h1>
+      <p class="sub">无限泡泡纸</p>
+      <p class="tag">捏一下，烦恼就“啵”掉了</p>
+      <button id="btn-start" class="go" type="button">点一下开始</button>
+      <p class="alt">手柄按任意键 · 键盘按空格</p>
+      <ul class="how">
+        <li><b>触屏 / 鼠标</b><span>点泡泡，按住滑过去连着捏</span></li>
+        <li><b>手柄</b><span>摇杆或十字键移动，A 捏，按住连捏；Select 换一张</span></li>
+        <li><b>键盘</b><span>方向键移动，空格捏，N 换一张，M 静音</span></li>
+      </ul>
+    </div>
+  </div>
+
+  <script src="game.js" defer></script>
+</body>
+</html>
