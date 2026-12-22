@@ -33,6 +33,17 @@
     { name: '抹茶味', color: '#74ad2f' },
   ];
   const INK = '#231815';
+  // 每张泡泡纸轮流换一款：形状 + 声音一起换
+  const RAINBOW = ['#ff5d5d', '#ff9f43', '#ffd43b', '#3ccf91', '#4d96ff', '#a66cff'];
+  const STYLES = [
+    { id: 'wrap', name: '泡泡纸', shape: 'circle', sound: 'wrap', crinkle: 'film' },
+    { id: 'heart', name: '爱心', shape: 'heart', sound: 'bloop', crinkle: 'film' },
+    { id: 'star', name: '星星', shape: 'star', sound: 'twinkle', crinkle: 'film' },
+    { id: 'hive', name: '蜂巢', shape: 'hexagon', sound: 'wood', crinkle: 'film' },
+    { id: 'flower', name: '小花', shape: 'flower', sound: 'gum', crinkle: 'film' },
+    { id: 'popit', name: '彩虹硅胶', shape: 'square', sound: 'popit', crinkle: 'silicone', rainbow: true },
+  ];
+  const styleFor = (n) => STYLES[(n - 1) % STYLES.length];
   const PAD_COLORS = ['#fffaf0', '#ffe14d', '#7df0ff', '#ff9ad5'];
   const POP_BUTTONS = [0, 1, 2, 3, 4, 5, 6, 7]; // A B X Y LB RB LT RT 都能捏
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -70,49 +81,23 @@
   const sweep = { t0: now() + 3000, dur: 1800 };
 
   // ---------------------------------------------------------------- 声音（全部现场合成，不需要音频文件）
-  const Sound = (() => {
-    let ac = null, out = null, noise = null, canPan = false;
-    const AC = window.AudioContext || window.webkitAudioContext;
-
-    function init() {
-      if (ac || !AC) return ac;
-      try { ac = new AC({ latencyHint: 'interactive' }); } catch { ac = new AC(); }
-      const comp = ac.createDynamicsCompressor();
-      comp.threshold.value = -12; comp.knee.value = 8; comp.ratio.value = 5;
-      comp.attack.value = 0.002; comp.release.value = 0.15;
-      out = ac.createGain();
-      out.gain.value = 0.9;
-      out.connect(comp);
-      comp.connect(ac.destination);
-      const len = Math.floor(ac.sampleRate * 1.0);
-      noise = ac.createBuffer(1, len, ac.sampleRate);
-      const d = noise.getChannelData(0);
-      for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
-      canPan = typeof ac.createStereoPanner === 'function';
-      ac.onstatechange = updateSoundHint;
-      return ac;
-    }
-
-    function unlock() {
-      const a = init();
-      if (!a || a.state === 'running') return;
-      a.resume().catch(() => {});
-      try { // 老 iOS 需要在手势里真的播点东西
-        const s = a.createBufferSource();
-        s.buffer = a.createBuffer(1, 1, 22050);
-        s.connect(a.destination);
-        s.start(0);
-      } catch { /* ignore */ }
-    }
-
-    const ready = () => state.sound && ac && ac.state === 'running';
-
-    function dest(pan) {
-      if (!canPan || !pan) return out;
-      const p = ac.createStereoPanner();
-      p.pan.value = clamp(pan, -1, 1);
-      p.connect(out);
-      return p;
+  // 每款泡泡纸一种“材质”的声音。几条经验：
+  //  - 好听的“啵”至少两层：滤波噪声做“啪”的脆响，短促的音调做“咚”的肉感。少了音调像咔哒，少了噪声像敲鼓。
+  //  - 手机喇叭基本放不出 150Hz 以下的低音，所以音调主体放在 200Hz 以上，低音只给耳机加一点。
+  //  - 每次都随机一点音高、长短和滤波，连着捏也不腻。
+  //  - 捏得快时音高一点点往上走（星星款沿五声音阶走），滑过去像在弹琴。
+  const Synth = (() => {
+    const noiseCache = new WeakMap();
+    function noiseOf(a) {
+      let b = noiseCache.get(a);
+      if (!b) {
+        const len = Math.floor(a.sampleRate * 1.0);
+        b = a.createBuffer(1, len, a.sampleRate);
+        const d = b.getChannelData(0);
+        for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+        noiseCache.set(a, b);
+      }
+      return b;
     }
 
     function env(g, t, peak, attack, decay) {
@@ -121,103 +106,247 @@
       g.gain.exponentialRampToValueAtTime(0.0001, t + attack + decay);
     }
 
-    function burst(t, to, { freq, q = 1, type = 'bandpass', peak = 0.8, attack = 0.001, decay = 0.05 }) {
-      const src = ac.createBufferSource();
+    function burst(a, t, to, { freq, q = 1, type = 'bandpass', peak = 0.8, attack = 0.001, decay = 0.05 }) {
+      const noise = noiseOf(a);
+      const src = a.createBufferSource();
       src.buffer = noise;
-      const f = ac.createBiquadFilter();
+      const f = a.createBiquadFilter();
       f.type = type; f.frequency.value = freq; f.Q.value = q;
-      const g = ac.createGain();
+      const g = a.createGain();
       env(g, t, peak, attack, decay);
       src.connect(f); f.connect(g); g.connect(to);
       src.start(t, Math.random() * (noise.duration - 0.3), attack + decay + 0.03);
     }
 
-    function tone(t, to, { type = 'sine', f0, f1, glide, dur, peak = 0.3, attack = 0.003 }) {
-      const o = ac.createOscillator();
+    function tone(a, t, to, { type = 'sine', f0, f1, glide, dur, peak = 0.3, attack = 0.003 }) {
+      const o = a.createOscillator();
       o.type = type;
       o.frequency.setValueAtTime(f0, t);
       if (f1) o.frequency.exponentialRampToValueAtTime(f1, t + (glide || dur));
-      const g = ac.createGain();
+      const g = a.createGain();
       env(g, t, peak, attack, dur);
       o.connect(g); g.connect(to);
       o.start(t);
       o.stop(t + attack + dur + 0.05);
     }
 
+    // C 大调五声音阶，两个八度
+    const PENTA = [523.25, 587.33, 659.25, 783.99, 880, 1046.5, 1174.66, 1318.51, 1567.98, 1760];
+
+    // k = { p: 力度, f: 音高倍数, n: 连击数 }
+    const pops = {
+      // 经典泡泡纸：脆响 + 中频的“咚” + 给耳机的一点低音；有时带一声二次裂响
+      wrap(a, t, to, { p, f }) {
+        burst(a, t, to, { type: 'highpass', freq: 3000 * f, q: 0.7, peak: 0.42 * p, attack: 0.0005, decay: rand(0.006, 0.012) });
+        burst(a, t, to, { freq: rand(1300, 2300) * f, q: rand(0.9, 1.5), peak: 0.72 * p, decay: rand(0.035, 0.06) });
+        tone(a, t, to, { type: 'triangle', f0: rand(480, 600) * f, f1: 170 * f, glide: 0.045, dur: 0.075, peak: 0.4 * p });
+        tone(a, t, to, { f0: 200 * f, f1: 70, glide: 0.06, dur: 0.09, peak: 0.25 * p });
+        if (Math.random() < 0.45) burst(a, t + rand(0.012, 0.028), to, { freq: rand(2500, 4000), q: 2, peak: 0.16 * p, decay: 0.008 });
+      },
+      // 爱心：水滴一样往上挑的“啵”，软软的
+      bloop(a, t, to, { p, f }) {
+        const f0 = rand(330, 420) * f;
+        tone(a, t, to, { f0, f1: f0 * 2.6, glide: 0.04, dur: 0.09, peak: 0.5 * p, attack: 0.002 });
+        tone(a, t, to, { type: 'triangle', f0: f0 * 2, f1: f0 * 4, glide: 0.04, dur: 0.05, peak: 0.1 * p });
+        burst(a, t, to, { freq: 2200, q: 1.5, peak: 0.2 * p, decay: 0.01 });
+      },
+      // 星星：轻一点的“啵” + 一声小铃铛；连着捏沿五声音阶往上走
+      twinkle(a, t, to, { p, f, n }) {
+        burst(a, t, to, { freq: rand(1800, 2800), q: 1.2, peak: 0.45 * p, decay: rand(0.025, 0.04) });
+        tone(a, t, to, { type: 'triangle', f0: 760 * f, f1: 320 * f, glide: 0.04, dur: 0.06, peak: 0.28 * p });
+        const note = n > 0 ? PENTA[n % PENTA.length] : PENTA[(Math.random() * 5) | 0];
+        tone(a, t + 0.004, to, { f0: note, dur: 0.3, peak: 0.15 * p, attack: 0.002 });
+        tone(a, t + 0.004, to, { f0: note * 2.76, dur: 0.1, peak: 0.045 * p, attack: 0.002 });
+      },
+      // 蜂巢：木头一样“笃”的一声，有点像敲木鱼
+      wood(a, t, to, { p, f }) {
+        const f0 = rand(620, 740) * f;
+        tone(a, t, to, { f0, f1: f0 * 0.96, glide: 0.08, dur: 0.11, peak: 0.5 * p, attack: 0.001 });
+        tone(a, t, to, { f0: f0 * 2.32, dur: 0.05, peak: 0.18 * p, attack: 0.001 });
+        tone(a, t, to, { f0: f0 * 4.08, dur: 0.025, peak: 0.07 * p, attack: 0.001 });
+        burst(a, t, to, { freq: 2600, q: 1.2, peak: 0.28 * p, attack: 0.0005, decay: 0.006 });
+      },
+      // 小花：泡泡糖吹破的“啪”，气声大一点、尾巴长一点
+      gum(a, t, to, { p, f }) {
+        burst(a, t, to, { freq: rand(800, 1300) * f, q: 0.8, peak: 0.75 * p, decay: rand(0.06, 0.09) });
+        burst(a, t, to, { type: 'highpass', freq: 2500, q: 0.7, peak: 0.28 * p, attack: 0.0005, decay: 0.01 });
+        tone(a, t, to, { type: 'triangle', f0: 360 * f, f1: 140 * f, glide: 0.06, dur: 0.09, peak: 0.36 * p });
+      },
+      // 彩虹硅胶：按下去“噗”的空心声，带一点共鸣
+      popit(a, t, to, { p, f }) {
+        const f0 = rand(380, 500) * f;
+        tone(a, t, to, { f0: f0 * 1.15, f1: f0 * 0.8, glide: 0.03, dur: 0.07, peak: 0.52 * p, attack: 0.002 });
+        tone(a, t, to, { type: 'triangle', f0: f0 * 2.1, f1: f0 * 1.6, glide: 0.03, dur: 0.04, peak: 0.12 * p });
+        burst(a, t, to, { freq: f0 * 2.4, q: 6, peak: 0.6 * p, decay: 0.035 });
+        burst(a, t, to, { type: 'lowpass', freq: 1400, q: 0.7, peak: 0.28 * p, decay: 0.02 });
+      },
+    };
+
+    // 碰到已经捏破的泡泡
+    const crinkles = {
+      film(a, t, to, p) {
+        const n = 3 + ((Math.random() * 3) | 0);
+        for (let i = 0; i < n; i++) {
+          burst(a, t, to, { freq: rand(2800, 6500), q: rand(1, 3), peak: rand(0.07, 0.16) * p, decay: rand(0.005, 0.014) });
+          t += rand(0.012, 0.04);
+        }
+      },
+      silicone(a, t, to, p) {
+        burst(a, t, to, { type: 'lowpass', freq: 700, q: 0.7, peak: 0.2 * p, decay: 0.02 });
+        tone(a, t, to, { f0: 260, f1: 200, dur: 0.03, peak: 0.12 * p });
+      },
+    };
+
+    return { noiseOf, env, burst, tone, pops, crinkles };
+  })();
+
+  const Sound = (() => {
+    let ac = null, out = null, send = null, canPan = false;
+    const AC = window.AudioContext || window.webkitAudioContext;
+
+    // 一点点房间混响，声音不那么“干”
+    function makeRoom(a) {
+      const len = Math.floor(a.sampleRate * 0.35);
+      const ir = a.createBuffer(2, len, a.sampleRate);
+      for (let ch = 0; ch < 2; ch++) {
+        const d = ir.getChannelData(ch);
+        let lp = 0;
+        for (let i = 0; i < len; i++) {
+          lp = lp * 0.6 + (Math.random() * 2 - 1) * 0.4; // 简单低通，尾巴柔一点
+          d[i] = lp * Math.pow(1 - i / len, 3);
+        }
+      }
+      const conv = a.createConvolver();
+      conv.buffer = ir;
+      return conv;
+    }
+
+    // 音频出任何问题都不能影响游戏本身，所以整个初始化包在 try 里
+    function init() {
+      if (ac || !AC) return ac;
+      try {
+        try { ac = new AC({ latencyHint: 'interactive' }); } catch { ac = new AC(); }
+        const comp = ac.createDynamicsCompressor();
+        comp.threshold.value = -12; comp.knee.value = 8; comp.ratio.value = 5;
+        comp.attack.value = 0.002; comp.release.value = 0.15;
+        out = ac.createGain();
+        out.gain.value = 0.9;
+        out.connect(comp);
+        comp.connect(ac.destination);
+        try {
+          const room = makeRoom(ac);
+          send = ac.createGain();
+          send.gain.value = 0.16;
+          send.connect(room);
+          room.connect(out);
+        } catch { send = null; }
+        Synth.noiseOf(ac);
+        canPan = typeof ac.createStereoPanner === 'function';
+        ac.onstatechange = updateSoundHint;
+      } catch {
+        ac = null; out = null; send = null;
+      }
+      return ac;
+    }
+
+    function unlock() {
+      const a = init();
+      if (!a || a.state === 'running') return;
+      try { a.resume().catch(() => {}); } catch { /* ignore */ }
+      try { // 老 iOS 需要在手势里真的播点东西
+        const s = a.createBufferSource();
+        s.buffer = a.createBuffer(1, 1, 22050);
+        s.connect(a.destination);
+        s.start(0);
+      } catch { /* ignore */ }
+    }
+
+    const ready = () => state.sound && ac && out && ac.state === 'running';
+
+    // 每个声音：干声按位置左右声道摆放，再分一点给混响
+    function voice(pan) {
+      let dry = out;
+      if (canPan && pan) {
+        const p = ac.createStereoPanner();
+        p.pan.value = clamp(pan, -1, 1);
+        p.connect(out);
+        dry = p;
+      }
+      if (!send) return dry;
+      const v = ac.createGain();
+      v.connect(dry);
+      v.connect(send);
+      return v;
+    }
+
+    const play = (fn) => { if (!ready()) return; try { fn(ac.currentTime + 0.002); } catch { /* ignore */ } };
+    const { tone } = Synth;
+
     return {
       unlock,
       get supported() { return !!AC; },
       get running() { return !!ac && ac.state === 'running'; },
 
-      pop(pan = 0, power = 1) {
-        if (!ready()) return;
-        const t = ac.currentTime + 0.002, to = dest(pan);
-        burst(t, to, { freq: rand(1100, 2600), q: rand(0.8, 1.6), peak: 0.85 * power, decay: rand(0.03, 0.065) });
-        burst(t, to, { freq: rand(4500, 7500), type: 'highpass', q: 0.7, peak: 0.3 * power, decay: 0.012 });
-        tone(t, to, { f0: rand(260, 430), f1: rand(70, 110), glide: 0.05, dur: 0.06, peak: 0.32 * power });
+      pop(kind, pan, k) {
+        play((t) => (Synth.pops[kind] || Synth.pops.wrap)(ac, t, voice(pan), k));
       },
 
-      crinkle(pan = 0, power = 1) {
-        if (!ready()) return;
-        const to = dest(pan);
-        let t = ac.currentTime + 0.002;
-        const n = 3 + ((Math.random() * 3) | 0);
-        for (let i = 0; i < n; i++) {
-          burst(t, to, { freq: rand(2800, 6500), q: rand(1, 3), peak: rand(0.07, 0.16) * power, decay: rand(0.005, 0.014) });
-          t += rand(0.012, 0.04);
-        }
+      crinkle(kind, pan, power) {
+        play((t) => (Synth.crinkles[kind] || Synth.crinkles.film)(ac, t, voice(pan), power));
       },
 
       special(big) {
-        if (!ready()) return;
-        const t = ac.currentTime + 0.01, to = out;
-        const kind = big ? 'fanfare' : ['boing', 'chime', 'slide', 'bloop'][(Math.random() * 4) | 0];
-        if (kind === 'boing') {
-          const o = ac.createOscillator(), lfo = ac.createOscillator(), lg = ac.createGain(), g = ac.createGain();
-          lfo.frequency.value = 14; lg.gain.value = 45;
-          lfo.connect(lg); lg.connect(o.frequency);
-          o.frequency.setValueAtTime(170, t);
-          o.frequency.exponentialRampToValueAtTime(520, t + 0.45);
-          env(g, t, 0.45, 0.01, 0.55);
-          o.connect(g); g.connect(to);
-          o.start(t); lfo.start(t); o.stop(t + 0.65); lfo.stop(t + 0.65);
-        } else if (kind === 'chime') {
-          [1046.5, 1318.5, 1568, 2093].forEach((f, i) => tone(t + i * 0.07, to, { type: 'triangle', f0: f, dur: 0.35, peak: 0.25 }));
-        } else if (kind === 'slide') {
-          tone(t, to, { f0: 480, f1: 1800, glide: 0.3, dur: 0.38, peak: 0.28 });
-        } else if (kind === 'bloop') {
-          [0, 0.09, 0.18].forEach((d, i) => tone(t + d, to, { f0: 300 + i * 160, f1: 900 + i * 300, glide: 0.06, dur: 0.1, peak: 0.32 }));
-        } else {
-          [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((f, i) => tone(t + i * 0.09, to, { type: 'square', f0: f, dur: 0.2, peak: 0.1 }));
-          tone(t + 0.45, to, { type: 'triangle', f0: 1046.5, dur: 0.8, peak: 0.25 });
-        }
+        play((t0) => {
+          const t = t0 + 0.008, to = voice(0);
+          const kind = big ? 'fanfare' : ['boing', 'chime', 'slide', 'bloop'][(Math.random() * 4) | 0];
+          if (kind === 'boing') {
+            const o = ac.createOscillator(), lfo = ac.createOscillator(), lg = ac.createGain(), g = ac.createGain();
+            lfo.frequency.value = 14; lg.gain.value = 45;
+            lfo.connect(lg); lg.connect(o.frequency);
+            o.frequency.setValueAtTime(170, t);
+            o.frequency.exponentialRampToValueAtTime(520, t + 0.45);
+            Synth.env(g, t, 0.45, 0.01, 0.55);
+            o.connect(g); g.connect(to);
+            o.start(t); lfo.start(t); o.stop(t + 0.65); lfo.stop(t + 0.65);
+          } else if (kind === 'chime') {
+            [1046.5, 1318.5, 1568, 2093].forEach((f, i) => tone(ac, t + i * 0.07, to, { type: 'triangle', f0: f, dur: 0.35, peak: 0.25 }));
+          } else if (kind === 'slide') {
+            tone(ac, t, to, { f0: 480, f1: 1800, glide: 0.3, dur: 0.38, peak: 0.28 });
+          } else if (kind === 'bloop') {
+            [0, 0.09, 0.18].forEach((d, i) => tone(ac, t + d, to, { f0: 300 + i * 160, f1: 900 + i * 300, glide: 0.06, dur: 0.1, peak: 0.32 }));
+          } else {
+            [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((f, i) => tone(ac, t + i * 0.09, to, { type: 'square', f0: f, dur: 0.2, peak: 0.1 }));
+            tone(ac, t + 0.45, to, { type: 'triangle', f0: 1046.5, dur: 0.8, peak: 0.25 });
+          }
+        });
       },
 
       complete() {
-        if (!ready()) return;
-        const t = ac.currentTime + 0.01;
-        [659.25, 783.99, 987.77, 1318.5].forEach((f, i) => tone(t + i * 0.08, out, { type: 'triangle', f0: f, dur: 0.4, peak: 0.24 }));
+        play((t0) => {
+          const to = voice(0);
+          [659.25, 783.99, 987.77, 1318.5].forEach((f, i) => tone(ac, t0 + 0.008 + i * 0.08, to, { type: 'triangle', f0: f, dur: 0.4, peak: 0.24 }));
+        });
       },
 
       whoosh() {
-        if (!ready()) return;
-        const t = ac.currentTime + 0.01;
-        const src = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
-        src.buffer = noise;
-        f.type = 'bandpass'; f.Q.value = 0.9;
-        f.frequency.setValueAtTime(300, t);
-        f.frequency.exponentialRampToValueAtTime(2400, t + 0.35);
-        f.frequency.exponentialRampToValueAtTime(500, t + 0.7);
-        g.gain.setValueAtTime(0.0001, t);
-        g.gain.exponentialRampToValueAtTime(0.22, t + 0.2);
-        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.7);
-        src.connect(f); f.connect(g); g.connect(out);
-        src.start(t, 0, 0.75);
+        play((t0) => {
+          const t = t0 + 0.008;
+          const src = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
+          src.buffer = Synth.noiseOf(ac);
+          f.type = 'bandpass'; f.Q.value = 0.9;
+          f.frequency.setValueAtTime(300, t);
+          f.frequency.exponentialRampToValueAtTime(2400, t + 0.35);
+          f.frequency.exponentialRampToValueAtTime(500, t + 0.7);
+          g.gain.setValueAtTime(0.0001, t);
+          g.gain.exponentialRampToValueAtTime(0.22, t + 0.2);
+          g.gain.exponentialRampToValueAtTime(0.0001, t + 0.7);
+          src.connect(f); f.connect(g); g.connect(out);
+          src.start(t, 0, 0.75);
+        });
       },
 
       click() {
-        if (!ready()) return;
-        tone(ac.currentTime + 0.002, out, { type: 'triangle', f0: 1700, f1: 1100, dur: 0.035, peak: 0.12 });
+        play((t) => tone(ac, t, out, { type: 'triangle', f0: 1700, f1: 1100, dur: 0.035, peak: 0.12 }));
       },
     };
   })();
@@ -333,7 +462,7 @@
     return { top, bottom, key: `${window.innerWidth}x${window.innerHeight}:${top}:${bottom}` };
   }
 
-  function buildSheet(flavor, origin, start) {
+  function buildSheet(flavor, style, origin, start) {
     const { cols, rows, ox, oy, sx, sy } = geo;
     const speed = maxDist(origin.x, origin.y) / 650;
     const bubbles = [];
@@ -348,7 +477,7 @@
         });
       }
     }
-    return { flavor, bubbles, remaining: bubbles.length, speed };
+    return { flavor, style, bubbles, remaining: bubbles.length, speed };
   }
 
   function repositionSheet(sh) {
@@ -362,7 +491,7 @@
   // 行列数变了（转屏、手机地址栏伸缩）：按行列把已捏的泡泡搬到新网格，多出来的新泡泡长出来
   function relayoutSheet(old) {
     const t = now();
-    const sh = buildSheet(old.flavor, { x: W / 2, y: H / 2 }, t);
+    const sh = buildSheet(old.flavor, old.style, { x: W / 2, y: H / 2 }, t);
     const prev = new Map(old.bubbles.map((b) => [b.row * 4096 + b.col, b]));
     let remaining = 0;
     for (const b of sh.bubbles) {
@@ -401,6 +530,100 @@
     return best;
   }
 
+  // ---------------------------------------------------------------- 形状
+  // 每种形状都生成一圈轮廓点（大约落在半径 r 的圆里）。画泡泡、裁剪高光、做捏破后皱巴巴的样子都用它。
+
+  // 圆角多边形：在每个角上用一段圆弧代替尖角（凹角也适用，星星的内角就是凹的）
+  function roundedPolygon(verts, rad, segs) {
+    const pts = [];
+    const n = verts.length;
+    for (let i = 0; i < n; i++) {
+      const [px, py] = verts[(i + n - 1) % n], [vx, vy] = verts[i], [nx, ny] = verts[(i + 1) % n];
+      let ax = px - vx, ay = py - vy, bx = nx - vx, by = ny - vy;
+      const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
+      ax /= la; ay /= la; bx /= lb; by /= lb;
+      const ang = Math.acos(clamp(ax * bx + ay * by, -1, 1)); // 这个角两条边的夹角
+      const d = Math.min(rad / Math.tan(ang / 2), la / 2, lb / 2); // 切点离顶点多远
+      const rr = d * Math.tan(ang / 2);
+      let mx = ax + bx, my = ay + by;
+      const ml = Math.hypot(mx, my) || 1;
+      mx /= ml; my /= ml;
+      const cd = rr / Math.sin(ang / 2);
+      const cx = vx + mx * cd, cy = vy + my * cd;
+      const a1 = Math.atan2(vy + ay * d - cy, vx + ax * d - cx);
+      let sweep = Math.atan2(vy + by * d - cy, vx + bx * d - cx) - a1;
+      while (sweep > Math.PI) sweep -= TAU;
+      while (sweep < -Math.PI) sweep += TAU;
+      for (let k = 0; k <= segs; k++) {
+        const a = a1 + (sweep * k) / segs;
+        pts.push([cx + Math.cos(a) * rr, cy + Math.sin(a) * rr]);
+      }
+    }
+    return pts;
+  }
+
+  function shapePoints(shape, r) {
+    let pts = [];
+    let k = 1; // 外接圆半径 = r * k，各形状看起来差不多大
+    if (shape === 'heart') {
+      for (let i = 0; i < 80; i++) {
+        const t = (i / 80) * TAU;
+        pts.push([16 * Math.pow(Math.sin(t), 3), -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t))]);
+      }
+      k = 1.1;
+    } else if (shape === 'star') {
+      const v = [];
+      for (let i = 0; i < 10; i++) {
+        const a = -Math.PI / 2 + (i * Math.PI) / 5, rr = i % 2 ? 0.5 : 1;
+        v.push([Math.cos(a) * rr, Math.sin(a) * rr]);
+      }
+      pts = roundedPolygon(v, 0.13, 6);
+      k = 1.16;
+    } else if (shape === 'hexagon') {
+      const v = [];
+      for (let i = 0; i < 6; i++) { const a = -Math.PI / 2 + (i * Math.PI) / 3; v.push([Math.cos(a), Math.sin(a)]); }
+      pts = roundedPolygon(v, 0.2, 6);
+      k = 1.07;
+    } else if (shape === 'square') {
+      pts = roundedPolygon([[-1, -1], [1, -1], [1, 1], [-1, 1]], 0.5, 8);
+      k = 1.04;
+    } else if (shape === 'flower') {
+      for (let i = 0; i < 100; i++) {
+        const t = (i / 100) * TAU;
+        const rr = 0.7 + 0.3 * Math.pow(Math.abs(Math.cos(2.5 * (t + Math.PI / 2))), 0.7);
+        pts.push([Math.cos(t) * rr, Math.sin(t) * rr]);
+      }
+      k = 1.06;
+    } else {
+      for (let i = 0; i < 64; i++) { const t = (i / 64) * TAU; pts.push([Math.cos(t), Math.sin(t)]); }
+    }
+    // 包围盒居中，再缩放到外接圆半径 r * k
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const [x, y] of pts) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    let m = 0;
+    for (const p of pts) { p[0] -= cx; p[1] -= cy; m = Math.max(m, Math.hypot(p[0], p[1])); }
+    const s = (r * k) / m;
+    for (const p of pts) { p[0] *= s; p[1] *= s; }
+    return pts;
+  }
+
+  function tracePath(g, pts, s = 1, dx = 0, dy = 0, keep = false) {
+    if (!keep) g.beginPath();
+    for (let i = 0; i < pts.length; i++) {
+      const x = pts[i][0] * s + dx, y = pts[i][1] * s + dy;
+      i ? g.lineTo(x, y) : g.moveTo(x, y);
+    }
+    g.closePath();
+  }
+
+  function mixColor(hex, amt) {
+    const n = parseInt(hex.slice(1), 16);
+    const to = amt < 0 ? 0 : 255, a = Math.abs(amt);
+    const c = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => Math.round(v + (to - v) * a));
+    return `rgb(${c[0]},${c[1]},${c[2]})`;
+  }
+
   // ---------------------------------------------------------------- 预渲染贴图
   function makeCanvas(size) {
     const c = document.createElement('canvas');
@@ -411,161 +634,218 @@
     return { c, g, size };
   }
 
-  function buildSprites() {
-    const r = geo.r;
-    const size = r * 2.7;
+  // 鼓起来的泡泡：投影 + 半透明穹顶 + 高光。tint 有颜色时是不透明的彩色硅胶泡泡
+  function renderBubble(shape, pts, r, tint) {
+    const spr = makeCanvas(r * 2.7);
+    const g = spr.g;
+    const sh = g.createRadialGradient(r * 0.1, r * 0.16, r * 0.55, r * 0.1, r * 0.16, r * 1.15);
+    sh.addColorStop(0, `rgba(35,24,21,${tint ? 0.3 : 0.22})`);
+    sh.addColorStop(1, 'rgba(35,24,21,0)');
+    g.fillStyle = sh;
+    tracePath(g, pts, shape === 'circle' ? 1.15 : 1.1, r * 0.1, r * 0.16);
+    g.fill();
 
-    // 完好的泡泡：半透明穹顶 + 高光 + 投影
-    const bub = makeCanvas(size);
-    {
-      const g = bub.g;
-      g.save();
-      g.translate(r * 0.1, r * 0.16);
-      const sh = g.createRadialGradient(0, 0, r * 0.55, 0, 0, r * 1.15);
-      sh.addColorStop(0, 'rgba(35,24,21,0.22)');
-      sh.addColorStop(1, 'rgba(35,24,21,0)');
-      g.fillStyle = sh;
-      g.beginPath(); g.arc(0, 0, r * 1.15, 0, TAU); g.fill();
-      g.restore();
+    if (tint) { g.fillStyle = tint; tracePath(g, pts); g.fill(); }
+    const body = g.createRadialGradient(-r * 0.35, -r * 0.4, r * 0.05, 0, 0, r);
+    body.addColorStop(0, `rgba(255,255,255,${tint ? 0.5 : 0.62})`);
+    body.addColorStop(0.38, `rgba(255,255,255,${tint ? 0.1 : 0.2})`);
+    body.addColorStop(0.78, `rgba(255,255,255,${tint ? 0 : 0.12})`);
+    body.addColorStop(1, `rgba(255,255,255,${tint ? 0.18 : 0.5})`);
+    g.fillStyle = body;
+    tracePath(g, pts);
+    g.fill();
 
-      const body = g.createRadialGradient(-r * 0.35, -r * 0.4, r * 0.05, 0, 0, r);
-      body.addColorStop(0, 'rgba(255,255,255,0.62)');
-      body.addColorStop(0.38, 'rgba(255,255,255,0.2)');
-      body.addColorStop(0.78, 'rgba(255,255,255,0.12)');
-      body.addColorStop(1, 'rgba(255,255,255,0.5)');
-      g.fillStyle = body;
-      g.beginPath(); g.arc(0, 0, r, 0, TAU); g.fill();
+    const shade = g.createRadialGradient(-r * 0.2, -r * 0.25, r * 0.4, 0, 0, r * 1.05);
+    shade.addColorStop(0, 'rgba(35,24,21,0)');
+    shade.addColorStop(0.8, `rgba(35,24,21,${tint ? 0.08 : 0.04})`);
+    shade.addColorStop(1, `rgba(35,24,21,${tint ? 0.3 : 0.16})`);
+    g.fillStyle = shade;
+    tracePath(g, pts);
+    g.fill();
 
-      const shade = g.createRadialGradient(-r * 0.2, -r * 0.25, r * 0.4, 0, 0, r);
-      shade.addColorStop(0, 'rgba(35,24,21,0)');
-      shade.addColorStop(0.8, 'rgba(35,24,21,0.04)');
-      shade.addColorStop(1, 'rgba(35,24,21,0.16)');
-      g.fillStyle = shade;
-      g.beginPath(); g.arc(0, 0, r, 0, TAU); g.fill();
+    const lw = Math.max(1, r * 0.05);
+    g.lineWidth = lw;
+    g.lineJoin = 'round';
+    g.strokeStyle = tint ? 'rgba(255,255,255,0.4)' : 'rgba(255,255,255,0.7)';
+    tracePath(g, pts, 1 - lw / (2 * r));
+    g.stroke();
 
-      g.lineWidth = Math.max(1, r * 0.05);
-      g.strokeStyle = 'rgba(255,255,255,0.7)';
-      g.beginPath(); g.arc(0, 0, r - g.lineWidth / 2, 0, TAU); g.stroke();
-
-      g.save();
-      g.translate(-r * 0.36, -r * 0.4);
-      g.rotate(-0.75);
-      g.scale(1, 0.6);
-      const hl = g.createRadialGradient(0, 0, 0, 0, 0, r * 0.38);
-      hl.addColorStop(0, 'rgba(255,255,255,0.95)');
-      hl.addColorStop(0.6, 'rgba(255,255,255,0.5)');
-      hl.addColorStop(1, 'rgba(255,255,255,0)');
-      g.fillStyle = hl;
-      g.beginPath(); g.arc(0, 0, r * 0.38, 0, TAU); g.fill();
-      g.restore();
-
-      g.fillStyle = 'rgba(255,255,255,0.95)';
-      g.beginPath(); g.arc(-r * 0.47, -r * 0.5, r * 0.075, 0, TAU); g.fill();
-
+    // 高光裁在形状里面，星星的尖角、爱心的凹口都不会漏出来
+    g.save();
+    tracePath(g, pts);
+    g.clip();
+    g.save();
+    g.translate(-r * 0.36, -r * 0.4);
+    g.rotate(-0.75);
+    g.scale(1, 0.6);
+    const hl = g.createRadialGradient(0, 0, 0, 0, 0, r * 0.38);
+    hl.addColorStop(0, 'rgba(255,255,255,0.95)');
+    hl.addColorStop(0.6, 'rgba(255,255,255,0.5)');
+    hl.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = hl;
+    g.beginPath(); g.arc(0, 0, r * 0.38, 0, TAU); g.fill();
+    g.restore();
+    g.fillStyle = 'rgba(255,255,255,0.95)';
+    g.beginPath(); g.arc(-r * 0.47, -r * 0.5, r * 0.075, 0, TAU); g.fill();
+    if (shape === 'circle') {
       g.strokeStyle = 'rgba(255,255,255,0.45)';
       g.lineWidth = r * 0.07;
       g.lineCap = 'round';
       g.beginPath(); g.arc(0, 0, r * 0.72, 0.12 * Math.PI, 0.42 * Math.PI); g.stroke();
     }
+    g.restore();
+    return spr;
+  }
 
-    // 捏扁的泡泡：塌下去的薄膜，几道横穿的折痕 + 一道裂口，做几种变体随机用
-    const popped = [];
-    for (let v = 0; v < 6; v++) {
-      const p = makeCanvas(size);
-      const g = p.g;
-      const n = 18;
-      const pts = [];
-      for (let i = 0; i < n; i++) {
-        const a = (i / n) * TAU;
-        const rr = r * rand(0.84, 0.95);
-        pts.push([Math.cos(a) * rr, Math.sin(a) * rr]);
-      }
-      const outline = () => {
+  // 捏破的薄膜：形状往里塌一点、边缘抖一抖，几道折痕 + 一道裂口
+  function renderPoppedFilm(pts, r) {
+    const spr = makeCanvas(r * 2.7);
+    const g = spr.g;
+    const step = Math.max(1, Math.round(pts.length / 22));
+    const outlinePts = [];
+    for (let i = 0; i < pts.length; i += step) {
+      const k = rand(0.85, 0.95);
+      outlinePts.push([pts[i][0] * k, pts[i][1] * k]);
+    }
+    tracePath(g, outlinePts);
+    g.fillStyle = 'rgba(255,255,255,0.12)';
+    g.fill();
+
+    g.save();
+    tracePath(g, outlinePts);
+    g.clip();
+    const sheen = g.createRadialGradient(-r * 0.4, -r * 0.4, 0, -r * 0.4, -r * 0.4, r * 0.75);
+    sheen.addColorStop(0, 'rgba(255,255,255,0.22)');
+    sheen.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = sheen;
+    g.fillRect(-r * 1.3, -r * 1.3, r * 2.6, r * 2.6);
+
+    g.lineCap = 'round';
+    const folds = 2 + ((Math.random() * 2) | 0);
+    for (let k = 0; k < folds; k++) {
+      const a = rand(0, Math.PI), d = rand(-0.45, 0.45) * r;
+      const ux = Math.cos(a), uy = Math.sin(a), nx = -uy, ny = ux;
+      const half = Math.sqrt(Math.max(0, r * r * 1.1 - d * d));
+      const bend = rand(-0.18, 0.18) * r;
+      const x0 = nx * d - ux * half, y0 = ny * d - uy * half;
+      const x1 = nx * d + ux * half, y1 = ny * d + uy * half;
+      const cx = nx * (d + bend), cy = ny * (d + bend);
+      for (const [col, o, lw] of [['rgba(35,24,21,0.09)', 1, 1.6], ['rgba(255,255,255,0.34)', 0, 1]]) {
         g.beginPath();
-        pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
-        g.closePath();
-      };
-      outline();
-      g.fillStyle = 'rgba(255,255,255,0.12)';
-      g.fill();
-
-      g.save();
-      outline();
-      g.clip();
-      const sheen = g.createRadialGradient(-r * 0.4, -r * 0.4, 0, -r * 0.4, -r * 0.4, r * 0.75);
-      sheen.addColorStop(0, 'rgba(255,255,255,0.22)');
-      sheen.addColorStop(1, 'rgba(255,255,255,0)');
-      g.fillStyle = sheen;
-      g.fillRect(-r, -r, r * 2, r * 2);
-
-      // 折痕：从一边穿到另一边的弯线，带一点暗边显得有起伏
-      g.lineCap = 'round';
-      const folds = 2 + ((Math.random() * 2) | 0);
-      for (let k = 0; k < folds; k++) {
-        const a = rand(0, Math.PI), d = rand(-0.45, 0.45) * r;
-        const ux = Math.cos(a), uy = Math.sin(a), nx = -uy, ny = ux;
-        const half = Math.sqrt(Math.max(0, r * r * 0.8 - d * d));
-        const bend = rand(-0.18, 0.18) * r;
-        const x0 = nx * d - ux * half, y0 = ny * d - uy * half;
-        const x1 = nx * d + ux * half, y1 = ny * d + uy * half;
-        const cx = nx * (d + bend), cy = ny * (d + bend);
-        for (const [col, o, lw] of [['rgba(35,24,21,0.09)', 1, 1.6], ['rgba(255,255,255,0.34)', 0, 1]]) {
-          g.beginPath();
-          g.moveTo(x0 + o, y0 + o);
-          g.quadraticCurveTo(cx + o, cy + o, x1 + o, y1 + o);
-          g.strokeStyle = col;
-          g.lineWidth = Math.max(0.8, r * 0.028) * lw;
-          g.stroke();
-        }
-      }
-
-      // 裂口：中间附近一道短短的锯齿缝
-      const sa = rand(0, TAU), sl = r * rand(0.25, 0.4);
-      const sx0 = rand(-0.15, 0.15) * r, sy0 = rand(-0.15, 0.15) * r;
-      const slit = [];
-      for (let i = 0; i <= 4; i++) {
-        const t2 = i / 4 - 0.5, j = i % 2 ? rand(0.04, 0.08) * r : 0;
-        slit.push([sx0 + Math.cos(sa) * sl * t2 - Math.sin(sa) * j, sy0 + Math.sin(sa) * sl * t2 + Math.cos(sa) * j]);
-      }
-      for (const [col, o, lw] of [['rgba(35,24,21,0.18)', 0.8, 2], ['rgba(255,255,255,0.5)', 0, 1]]) {
-        g.beginPath();
-        slit.forEach(([x, y], i) => (i ? g.lineTo(x + o, y + o) : g.moveTo(x + o, y + o)));
+        g.moveTo(x0 + o, y0 + o);
+        g.quadraticCurveTo(cx + o, cy + o, x1 + o, y1 + o);
         g.strokeStyle = col;
-        g.lineWidth = Math.max(0.8, r * 0.03) * lw;
-        g.lineJoin = 'round';
+        g.lineWidth = Math.max(0.8, r * 0.028) * lw;
         g.stroke();
       }
-      g.restore();
-
-      outline();
-      g.lineJoin = 'round';
-      g.lineWidth = Math.max(1, r * 0.035);
-      g.strokeStyle = 'rgba(255,255,255,0.4)';
-      g.stroke();
-      popped.push(p);
     }
 
-    // 泡泡纸底膜
+    const sa = rand(0, TAU), sl = r * rand(0.25, 0.4);
+    const sx0 = rand(-0.15, 0.15) * r, sy0 = rand(-0.15, 0.15) * r;
+    const slit = [];
+    for (let i = 0; i <= 4; i++) {
+      const t2 = i / 4 - 0.5, j = i % 2 ? rand(0.04, 0.08) * r : 0;
+      slit.push([sx0 + Math.cos(sa) * sl * t2 - Math.sin(sa) * j, sy0 + Math.sin(sa) * sl * t2 + Math.cos(sa) * j]);
+    }
+    for (const [col, o, lw] of [['rgba(35,24,21,0.18)', 0.8, 2], ['rgba(255,255,255,0.5)', 0, 1]]) {
+      g.beginPath();
+      slit.forEach(([x, y], i) => (i ? g.lineTo(x + o, y + o) : g.moveTo(x + o, y + o)));
+      g.strokeStyle = col;
+      g.lineWidth = Math.max(0.8, r * 0.03) * lw;
+      g.lineJoin = 'round';
+      g.stroke();
+    }
+    g.restore();
+
+    tracePath(g, outlinePts);
+    g.lineJoin = 'round';
+    g.lineWidth = Math.max(1, r * 0.035);
+    g.strokeStyle = 'rgba(255,255,255,0.4)';
+    g.stroke();
+    return spr;
+  }
+
+  // 硅胶按下去：凹进去的坑，左上内侧暗、右下内侧亮（光从左上来，所以这张图不能旋转）
+  function renderConcave(pts, r, tint) {
+    const spr = makeCanvas(r * 2.7);
+    const g = spr.g;
+    const s = 0.96;
+    tracePath(g, pts, s);
+    g.fillStyle = mixColor(tint, -0.14);
+    g.fill();
+    g.save();
+    tracePath(g, pts, s);
+    g.clip();
+    const edge = r * 1.6;
+    for (const [o, a] of [[0.07, 0.2], [0.13, 0.14], [0.2, 0.08]]) {
+      g.beginPath();
+      g.rect(-edge, -edge, edge * 2, edge * 2);
+      tracePath(g, pts, s, r * o, r * o * 1.15, true);
+      g.fillStyle = `rgba(35,24,21,${a})`;
+      g.fill('evenodd');
+    }
+    for (const [o, a] of [[0.06, 0.22], [0.11, 0.1]]) {
+      g.beginPath();
+      g.rect(-edge, -edge, edge * 2, edge * 2);
+      tracePath(g, pts, s, -r * o, -r * o * 1.15, true);
+      g.fillStyle = `rgba(255,255,255,${a})`;
+      g.fill('evenodd');
+    }
+    const mid = g.createRadialGradient(0, 0, 0, 0, 0, r * 0.8);
+    mid.addColorStop(0, 'rgba(35,24,21,0.1)');
+    mid.addColorStop(1, 'rgba(35,24,21,0)');
+    g.fillStyle = mid;
+    g.fillRect(-edge, -edge, edge * 2, edge * 2);
+    g.restore();
+    g.lineWidth = Math.max(1, r * 0.045);
+    g.lineJoin = 'round';
+    g.strokeStyle = 'rgba(35,24,21,0.22)';
+    tracePath(g, pts, s);
+    g.stroke();
+    return spr;
+  }
+
+  // 底膜按屏幕尺寸画一次；各款泡泡的贴图第一次用到时再画，换尺寸时全部作废
+  let spriteCache = new Map();
+  function buildSprites() {
+    spriteCache = new Map();
     const f = geo.film;
     const film = document.createElement('canvas');
     const fpad = 14;
     film.width = Math.ceil((f.w + fpad * 2) * DPR);
     film.height = Math.ceil((f.h + fpad * 2) * DPR);
-    {
-      const g = film.getContext('2d');
-      g.scale(DPR, DPR);
-      g.translate(fpad, fpad);
-      roundRectPath(g, 3, 5, f.w, f.h, f.rad);
-      g.fillStyle = 'rgba(35,24,21,0.12)';
-      g.fill();
-      roundRectPath(g, 0, 0, f.w, f.h, f.rad);
-      g.fillStyle = 'rgba(255,255,255,0.14)';
-      g.fill();
-      g.lineWidth = 1.5;
-      g.strokeStyle = 'rgba(255,255,255,0.45)';
-      g.stroke();
+    const g = film.getContext('2d');
+    g.scale(DPR, DPR);
+    g.translate(fpad, fpad);
+    roundRectPath(g, 3, 5, f.w, f.h, f.rad);
+    g.fillStyle = 'rgba(35,24,21,0.12)';
+    g.fill();
+    roundRectPath(g, 0, 0, f.w, f.h, f.rad);
+    g.fillStyle = 'rgba(255,255,255,0.14)';
+    g.fill();
+    g.lineWidth = 1.5;
+    g.strokeStyle = 'rgba(255,255,255,0.45)';
+    g.stroke();
+    sprites = { film, fpad };
+  }
+
+  function spritesFor(style) {
+    let s = spriteCache.get(style.id);
+    if (s) return s;
+    const r = geo.r;
+    const pts = shapePoints(style.shape, r);
+    const tints = style.rainbow ? RAINBOW : [null];
+    // 圆形破了怎么转都行；爱心、星星只歪一点；硅胶坑有光影方向，不转
+    s = { bubble: [], popped: [], rot: style.rainbow ? 0 : style.shape === 'circle' ? Math.PI : 0.3 };
+    for (const tint of tints) {
+      s.bubble.push(renderBubble(style.shape, pts, r, tint));
+      const variants = [];
+      if (tint) variants.push(renderConcave(pts, r, tint));
+      else for (let v = 0; v < 6; v++) variants.push(renderPoppedFilm(pts, r));
+      s.popped.push(variants);
     }
-    sprites = { bubble: bub, popped, film, fpad };
+    spriteCache.set(style.id, s);
+    return s;
   }
 
   function roundRectPath(g, x, y, w, h, r) {
@@ -579,14 +859,16 @@
   }
 
   // ---------------------------------------------------------------- 捏
+  const combo = { n: 0, last: -1e9 }; // 连着捏的个数：音高慢慢往上走
   function pop(b, src) {
     const t = now();
     if (!b || t < b.appearAt) return false;
     if (b.popped) { crinkle(b, src, 1); return false; }
+    const S = spritesFor(sheet.style);
     b.popped = true;
     b.popAt = t;
-    b.variant = (Math.random() * sprites.popped.length) | 0;
-    const a = rand(0, TAU);
+    b.variant = (Math.random() * S.popped[0].length) | 0;
+    const a = rand(-S.rot, S.rot);
     b.cos = Math.cos(a); b.sin = Math.sin(a);
     sheet.remaining--;
     state.total++;
@@ -599,7 +881,10 @@
       specks.push({ x: b.x, y: b.y, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, life: 0, max: rand(0.3, 0.55), size: rand(1.4, 3.4) });
     }
 
-    Sound.pop(((b.x / W) * 2 - 1) * 0.6, rand(0.85, 1.05));
+    combo.n = t - combo.last < 380 ? combo.n + 1 : 0;
+    combo.last = t;
+    const lift = 1 + Math.min(combo.n, 14) * 0.016;
+    Sound.pop(sheet.style.sound, ((b.x / W) * 2 - 1) * 0.6, { p: rand(0.85, 1.05), f: lift * rand(0.97, 1.03), n: combo.n });
     Haptics.pop(src);
     updateCount(true);
     saveSoon();
@@ -624,7 +909,7 @@
     if (t - b.wobbleAt < 140) return;
     b.wobbleAt = t;
     animUntil = Math.max(animUntil, t + 260);
-    Sound.crinkle(((b.x / W) * 2 - 1) * 0.6, power);
+    Sound.crinkle(sheet.style.crinkle, ((b.x / W) * 2 - 1) * 0.6, power);
     if (power >= 1) Haptics.light(src);
   }
 
@@ -654,7 +939,7 @@
     const t = now();
     state.sheetNo++;
     store.set('sheetNo', state.sheetNo);
-    sheet = buildSheet(flavor, { x, y }, t);
+    sheet = buildSheet(flavor, styleFor(state.sheetNo), { x, y }, t);
     transition = { from: prev, x, y, t0: t, speed: sheet.speed, maxR: maxDist(x, y) };
     animUntil = Math.max(animUntil, t + 1200);
     Sound.whoosh();
@@ -667,7 +952,7 @@
     const c = sheet.flavor.color;
     document.documentElement.style.setProperty('--sheet', c);
     if (el.theme) el.theme.setAttribute('content', c);
-    el.sheet.textContent = `第 ${state.sheetNo} 张 · ${sheet.flavor.name}`;
+    el.sheet.textContent = `第 ${state.sheetNo} 张 · ${sheet.flavor.name}${sheet.style.name}`;
   }
 
   function updateCount(bump) {
@@ -968,13 +1253,15 @@
     const f = geo.film, fp = sprites.fpad;
     ctx.drawImage(sprites.film, f.x - fp, f.y - fp, f.w + fp * 2, f.h + fp * 2);
 
-    const S = sprites;
+    const S = spritesFor(sh.style);
+    const tints = S.bubble.length;
     for (const b of sh.bubbles) {
       if (t < b.appearAt) continue;
       const ia = t - b.appearAt;
       const grow = ia < 420 ? Math.max(0, easeOutBack(ia / 420, 2.4)) : 1;
+      const ti = tints > 1 ? b.row % tints : 0; // 彩虹款按行换颜色
       if (!b.popped) {
-        drawSprite(S.bubble, b.x, b.y, grow, grow, 0, 0);
+        drawSprite(S.bubble[ti], b.x, b.y, grow, grow, 0, 0);
         continue;
       }
       const age = t - b.popAt;
@@ -982,14 +1269,14 @@
       const wa = t - b.wobbleAt;
       if (wa < 260) s *= 1 + 0.08 * Math.sin((wa / 260) * Math.PI * 3) * (1 - wa / 260);
       s *= grow;
-      const spr = S.popped[b.variant], w = spr.size * s;
+      const spr = S.popped[ti][b.variant] || S.popped[ti][0], w = spr.size * s;
       ctx.setTransform(DPR * b.cos, DPR * b.sin, -DPR * b.sin, DPR * b.cos, DPR * (b.x + ox), DPR * (b.y + oy));
       ctx.drawImage(spr.c, -w / 2, -w / 2, w, w);
       ctx.setTransform(DPR, 0, 0, DPR, DPR * ox, DPR * oy);
       if (age < 110) {
         const k = age / 110;
         ctx.globalAlpha = 1 - k;
-        drawSprite(S.bubble, b.x, b.y, (1 + 0.14 * k) * grow, (1 - 0.4 * k) * grow, 0, 0);
+        drawSprite(S.bubble[ti], b.x, b.y, (1 + 0.14 * k) * grow, (1 - 0.4 * k) * grow, 0, 0);
         ctx.globalAlpha = 1;
       }
     }
@@ -1192,7 +1479,7 @@
     const untouched = !state.started && !transition && sheet.remaining === sheet.bubbles.length;
     if (untouched) {
       // 还没开始玩：按新尺寸重新铺一张，带出场动画
-      sheet = buildSheet(sheet.flavor, { x: W / 2, y: H / 2 }, now() + 100);
+      sheet = buildSheet(sheet.flavor, sheet.style, { x: W / 2, y: H / 2 }, now() + 100);
       animUntil = now() + 1600;
     } else if (prev && prev.cols === geo.cols && prev.rows === geo.rows) {
       repositionSheet(sheet);
@@ -1241,7 +1528,7 @@
   Haptics.sync();
   kbCursor.x = W / 2;
   kbCursor.y = H / 2;
-  sheet = buildSheet(FLAVORS[(Math.random() * FLAVORS.length) | 0], { x: W / 2, y: H / 2 }, now() + 250);
+  sheet = buildSheet(FLAVORS[(Math.random() * FLAVORS.length) | 0], styleFor(state.sheetNo), { x: W / 2, y: H / 2 }, now() + 250);
   animUntil = now() + 1400;
   applyFlavor();
   updateCount(false);
@@ -1250,5 +1537,5 @@
   requestAnimationFrame(frame);
 
   // 方便调试：在控制台看状态
-  window.__bobo = { state, get sheet() { return sheet; }, get geo() { return geo; }, pads, kbCursor, nextSheet, Sound };
+  window.__bobo = { state, get sheet() { return sheet; }, get geo() { return geo; }, pads, kbCursor, nextSheet, Sound, Synth, STYLES };
 })();
