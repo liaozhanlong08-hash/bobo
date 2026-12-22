@@ -4,6 +4,8 @@
 
 纯 HTML + CSS + JavaScript，没有依赖，不用构建，放到 GitHub Pages 就能直接玩。
 
+**在线玩：https://liaozhanlong08-hash.github.io/bobo/**（手机、电脑直接打开链接就能玩）
+
 ## 怎么玩
 
 | 设备 | 操作 |
