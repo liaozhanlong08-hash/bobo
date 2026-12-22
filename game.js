@@ -789,7 +789,7 @@
   const cursors = () => [kbCursor, ...[...pads.values()].map((p) => p.cur)];
 
   function targetOf(cur) {
-    return bubbleAt(cur.tx ?? cur.x, cur.ty ?? cur.y, geo.sx * 0.62);
+    return bubbleAt(cur.tx != null ? cur.tx : cur.x, cur.ty != null ? cur.ty : cur.y, geo.sx * 0.62);
   }
 
   // 十字键 / 方向键：一格一格跳。上下移动时记住目标列，避免在蜂窝格里越走越偏
@@ -800,7 +800,7 @@
     let row = b.row, col = b.col;
     if (dx) { col = clamp(col + dx, 0, geo.cols - 1); cur.goalX = null; }
     if (dy) {
-      const goal = cur.goalX ?? b.x;
+      const goal = cur.goalX != null ? cur.goalX : b.x;
       row = clamp(row + dy, 0, geo.rows - 1);
       const off = row & 1 ? geo.sx / 2 : 0;
       col = clamp(Math.round((goal - geo.ox - off) / geo.sx), 0, geo.cols - 1);
